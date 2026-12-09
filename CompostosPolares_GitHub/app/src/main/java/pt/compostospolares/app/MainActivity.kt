@@ -1,0 +1,73 @@
+package pt.compostospolares.app
+
+import android.app.Activity
+import android.os.Bundle
+import android.content.Intent
+import android.graphics.Color
+import android.view.Gravity
+import android.view.inputmethod.EditorInfo
+import android.widget.*
+import android.text.InputType
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : Activity() {
+    private val names = (1..4).map { "Cuba Batata $it" } + (1..8).map { "Cuba Fritadeira $it" }
+    private val values = MutableList(12) { "" }
+    private var index = 0
+    private var history = JSONArray()
+    private val prefs by lazy { getSharedPreferences("medicoes", MODE_PRIVATE) }
+    private lateinit var body: LinearLayout
+    private val yellow = Color.rgb(255,199,44)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        history = JSONArray(prefs.getString("history", "[]") ?: "[]")
+        val draft = JSONArray(prefs.getString("draft", "[]") ?: "[]")
+        for (i in 0 until minOf(12,draft.length())) values[i] = draft.getString(i)
+        index = prefs.getInt("index",0).coerceIn(0,12)
+        showMeasurement()
+    }
+    private fun dp(n:Int) = (n * resources.displayMetrics.density).toInt()
+    private fun base() {
+        val scroll = ScrollView(this).apply { setBackgroundColor(Color.rgb(23,23,23)); isFillViewport = true }
+        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20),dp(24),dp(20),dp(24)) }
+        scroll.addView(body); setContentView(scroll)
+        window.statusBarColor = Color.BLACK; window.navigationBarColor = Color.BLACK
+        label("COMPOSTOS POLARES",24,yellow)
+    }
+    private fun label(s:String,size:Int=16,color:Int=Color.WHITE) { body.addView(TextView(this).apply { text=s; textSize=size.toFloat(); setTextColor(color); setPadding(0,dp(9),0,dp(9)) }) }
+    private fun button(s:String, primary:Boolean=false, action:()->Unit) { body.addView(Button(this).apply { text=s; isAllCaps=false; setTextColor(if(primary) Color.BLACK else Color.WHITE); setBackgroundTintList(android.content.res.ColorStateList.valueOf(if(primary) yellow else Color.DKGRAY)); minHeight=dp(52); setOnClickListener { action() } }) }
+    private fun persist() { prefs.edit().putString("draft",JSONArray(values).toString()).putInt("index",index).apply() }
+    private fun showMeasurement() {
+        base(); button("Histórico") { showHistory() }
+        if(index==12) { label("Confirmar medições",22); names.forEachIndexed { i,n -> button("$n: ${values[i]}%") { index=i; persist(); showMeasurement() } }; button("Guardar registo",true) { save() }; return }
+        label("Cuba ${index+1} de 12 · ${values.count { it.isNotEmpty() }} registadas")
+        body.addView(ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=12; progress=values.count { it.isNotEmpty() }; progressTintList=android.content.res.ColorStateList.valueOf(yellow) })
+        label(names[index],28,yellow); label("Introduz o valor em percentagem")
+        val field=EditText(this).apply { textSize=36f; gravity=Gravity.CENTER; hint="0,0 %"; setSingleLine(true); inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; imeOptions=EditorInfo.IME_ACTION_NEXT; setText(values[index]); selectAll() }
+        body.addView(field)
+        val next = {
+            val raw=field.text.toString().trim().replace(',','.')
+            val number=raw.toBigDecimalOrNull()
+            if(number==null || number.signum()<0 || number>java.math.BigDecimal(100)) { field.error="Introduz um valor entre 0 e 100" }
+            else { values[index]=number.toPlainString().replace('.',','); index++; if(index==12 && values.contains("")) index=values.indexOf(""); persist(); showMeasurement() }
+        }
+        field.setOnEditorActionListener { _,action,_ -> if(action==EditorInfo.IME_ACTION_NEXT){next();true}else false }
+        button(if(index==11) "Concluir medição" else "Próxima cuba →",true) { next() }
+        if(index>0) button("← Cuba anterior") { index--; persist(); showMeasurement() }
+        if(values.none { it.isEmpty() }) button("Ver resumo") { index=12; persist(); showMeasurement() }
+    }
+    private fun save() {
+        if(values.any { it.isEmpty() }) return
+        val date=SimpleDateFormat("dd/MM/yyyy HH:mm",Locale("pt","PT")).format(Date())
+        val record=JSONObject().put("date",date).put("values",JSONArray(values))
+        history.put(record); values.fill(""); index=0
+        prefs.edit().putString("history",history.toString()).remove("draft").remove("index").apply()
+        showRecord(record,true)
+    }
+    private fun showHistory() { base(); button("Voltar à medição",true) { showMeasurement() }; label("Histórico",24); if(history.length()==0) label("Ainda não existem registos."); for(i in history.length()-1 downTo 0) { val r=history.getJSONObject(i); button(r.getString("date")) { showRecord(r,false) } } }
+    private fun showRecord(r:JSONObject, fresh:Boolean) { base(); label(if(fresh) "Registo guardado" else "Medição",24,yellow); label(r.getString("date")); val v=r.getJSONArray("values"); val lines=names.mapIndexed { i,n -> "$n: ${v.getString(i)}%" }; lines.forEach { label(it) }; button("Partilhar resultados",true) { val intent=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_TEXT,"Compostos Polares\n${r.getString("date")}\n${lines.joinToString("\n")}") }; startActivity(Intent.createChooser(intent,"Partilhar medição")) }; button("Histórico") { showHistory() }; button("Voltar à medição") { showMeasurement() } }
+}
